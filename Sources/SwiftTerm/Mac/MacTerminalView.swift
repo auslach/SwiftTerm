@@ -286,6 +286,10 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     // of attributes for an NSAttributedString
     var attributes: [Attribute: [NSAttributedString.Key:Any]] = [:]
     var urlAttributes: [Attribute: [NSAttributedString.Key:Any]] = [:]
+    // Same mapping for glyphs excluded from the minimumContrastRatio rescale
+    // (box/block/powerline); kept separate so an excluded and a normal cell that
+    // share an Attribute don't collide in the cache.
+    var backgroundGlyphAttributes: [Attribute: [NSAttributedString.Key:Any]] = [:]
     
     
     // Cache for the colors in the 0..255 range
@@ -697,6 +701,19 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     
     /// Controls weather to use high ansi colors, if false terminal will use bold text instead of high ansi colors
     public var useBrightColors: Bool = true
+
+    /// Minimum WCAG contrast ratio (1...21) enforced between each cell's foreground
+    /// and background at draw time. `1` (the default) disables the feature and
+    /// preserves existing rendering. Box/block/powerline glyphs and dim (SGR 2)
+    /// text are handled the way xterm.js does (excluded / half-ratio). Mirrors
+    /// xterm.js `minimumContrastRatio`, Ghostty `minimum-contrast`, and iTerm2's
+    /// "Minimum Contrast". Typical values: 4.5 (WCAG AA), 7 (WCAG AAA).
+    public var minimumContrastRatio: CGFloat = 1 {
+        didSet {
+            minimumContrastRatio = min(max(minimumContrastRatio, 1), 21)
+            colorsChanged()
+        }
+    }
 
     /// When true, block element (U+2580-U+259F) and box drawing (U+2500-U+257F) characters use custom rendering.
     public var customBlockGlyphs: Bool = true {

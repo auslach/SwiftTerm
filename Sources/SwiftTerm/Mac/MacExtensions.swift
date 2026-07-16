@@ -49,6 +49,30 @@ extension NSColor {
         return NSColor(cgColor: cg)!
     }
 
+    /// Returns a copy of the color lightened or darkened just enough to meet
+    /// `ratio` (WCAG contrast) against `background`, or the color unchanged if it
+    /// already does. Backs `TerminalView.minimumContrastRatio`. The result is
+    /// fully opaque so adjacent cells tile without seams. See `ContrastMath`.
+    func ensureContrastRatio (against background: NSColor, ratio: CGFloat) -> NSColor {
+        guard let fg = self.usingColorSpace(.sRGB),
+              let bg = background.usingColorSpace(.sRGB) else {
+            return self
+        }
+        var fRed: CGFloat = 0.0, fGreen: CGFloat = 0.0, fBlue: CGFloat = 0.0, fAlpha: CGFloat = 1.0
+        fg.getRed(&fRed, green: &fGreen, blue: &fBlue, alpha: &fAlpha)
+        var bRed: CGFloat = 0.0, bGreen: CGFloat = 0.0, bBlue: CGFloat = 0.0, bAlpha: CGFloat = 1.0
+        bg.getRed(&bRed, green: &bGreen, blue: &bBlue, alpha: &bAlpha)
+        func to8 (_ v: CGFloat) -> Int { min(255, max(0, Int((v * 255).rounded()))) }
+        let fgRgb = ContrastMath.Rgb(r: to8(fRed), g: to8(fGreen), b: to8(fBlue))
+        let bgRgb = ContrastMath.Rgb(r: to8(bRed), g: to8(bGreen), b: to8(bBlue))
+        guard let out = ContrastMath.ensureContrastRatio(bg: bgRgb, fg: fgRgb, target: Double(ratio)) else {
+            return self
+        }
+        let cg = CGColor(colorSpace: Self.srgbColorSpace,
+                         components: [CGFloat(out.r) / 255.0, CGFloat(out.g) / 255.0, CGFloat(out.b) / 255.0, fAlpha])!
+        return NSColor(cgColor: cg)!
+    }
+
     static func make (red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) -> NSColor
     {
         let cg = CGColor(colorSpace: srgbColorSpace, components: [red, green, blue, alpha])!

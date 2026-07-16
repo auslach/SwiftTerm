@@ -136,6 +136,7 @@ extension TerminalView {
     {
         self.attributes = [:]
         self.urlAttributes = [:]
+        self.backgroundGlyphAttributes = [:]
         self.colors = Array(repeating: nil, count: 256)
         self.trueColors = [:]
     }
@@ -391,7 +392,8 @@ extension TerminalView {
     {
         urlAttributes = [:]
         attributes = [:]
-        
+        backgroundGlyphAttributes = [:]
+
         terminal.updateFullScreen ()
         queuePendingDisplay()
     }
@@ -514,9 +516,13 @@ extension TerminalView {
     //
     // Given a vt100 attribute, return the NSAttributedString attributes used to render it
     //
-    func getAttributes (_ attribute: Attribute, withUrl: Bool) -> [NSAttributedString.Key:Any]?
+    func getAttributes (_ attribute: Attribute, withUrl: Bool, isBackgroundGlyph: Bool = false) -> [NSAttributedString.Key:Any]?
     {
-        if let result = withUrl ? urlAttributes [attribute] : attributes [attribute] {
+        if isBackgroundGlyph {
+            if let result = backgroundGlyphAttributes [attribute] {
+                return result
+            }
+        } else if let result = withUrl ? urlAttributes [attribute] : attributes [attribute] {
             return result
         }
 
@@ -557,9 +563,19 @@ extension TerminalView {
         
         var fgColor = mapColor (color: fg, isFg: true, isBold: isBold, useBrightColors: useBrightColors)
         let bgColor = mapColor (color: bg, isFg: false, isBold: false)
-        // Apply dim/faint attribute (SGR 2)
+        // Enforce a minimum contrast ratio the way xterm.js does at draw time:
+        // rescale a too-low-contrast foreground against this cell's actual
+        // background. Box/block/powerline glyphs (isBackgroundGlyph) are excluded,
+        // matching xterm.js, so separators keep tiling seamlessly. Dim (SGR 2)
+        // demands only half the ratio and the rescale runs BEFORE the dim blend —
+        // both matching xterm.js — otherwise the rescale would cancel the dimming.
         if flags.contains (.dim) {
+            if minimumContrastRatio > 1 && !isBackgroundGlyph {
+                fgColor = fgColor.ensureContrastRatio (against: bgColor, ratio: minimumContrastRatio / 2)
+            }
             fgColor = fgColor.dimmedColor (towards: bgColor)
+        } else if minimumContrastRatio > 1 && !isBackgroundGlyph {
+            fgColor = fgColor.ensureContrastRatio (against: bgColor, ratio: minimumContrastRatio)
         }
         var nsattr: [NSAttributedString.Key:Any] = [
             .font: tf,
@@ -584,11 +600,14 @@ extension TerminalView {
             nsattr [.underlineStyle] = NSUnderlineStyle.single.rawValue
             nsattr [.underlineColor] = fgColor
             nsattr [SwiftTermUnderlineStyleKey] = Int(UnderlineStyle.dashed.rawValue)
-            
-            // Add to cache
+        }
+
+        // Add to cache
+        if isBackgroundGlyph {
+            backgroundGlyphAttributes [attribute] = nsattr
+        } else if withUrl {
             urlAttributes [attribute] = nsattr
         } else {
-            // Just add to cache
             attributes [attribute] = nsattr
         }
         return nsattr
@@ -684,6 +703,15 @@ extension TerminalView {
     //
     // Given a line of text with attributes, returns column-aware segments that can be drawn later.
     //
+    /// True for glyphs xterm.js treats as background fills — box drawing / block
+    /// elements (U+2500-259F) and Powerline separators (U+E0A4-E0D6) — which are
+    /// excluded from the minimumContrastRatio rescale so adjacent cells tile
+    /// without seams. Mirrors xterm.js `treatGlyphAsBackgroundColor`.
+    func treatGlyphAsBackgroundColor (_ code: Int32) -> Bool
+    {
+        (code >= 0x2500 && code <= 0x259F) || (code >= 0xE0A4 && code <= 0xE0D6)
+    }
+
     func buildAttributedString (row: Int, line: BufferLine, cols: Int) -> ViewLineInfo
     {
         var segments: [ViewLineSegment] = []
@@ -702,6 +730,7 @@ extension TerminalView {
         var lastAttr: Attribute? = nil
         var lastHasUrl = false
         var lastIsSelected = false
+        var lastIsBackgroundGlyph = false
 
         func flushPending() {
             if !pendingText.isEmpty, let attrs = pendingAttrs {
@@ -715,7 +744,11 @@ extension TerminalView {
             let width = max(1, Int(ch.width))
             let attr = ch.attribute
             let hasUrl = shouldUnderlineLink(row: row, column: col, width: width, cell: ch)
-            guard let attributes = getAttributes(attr, withUrl: hasUrl) else {
+            // Box/block (U+2500-259F) and powerline (U+E0A4-E0D6) glyphs act as
+            // background fills; xterm.js excludes them from the contrast rescale so
+            // separators tile seamlessly against their neighbours. Match that.
+            let isBackgroundGlyph = treatGlyphAsBackgroundColor(ch.code)
+            guard let attributes = getAttributes(attr, withUrl: hasUrl, isBackgroundGlyph: isBackgroundGlyph) else {
                 flushPending()
                 if let finished = builder?.buildIfNeeded() {
                     segments.append(finished)
@@ -738,11 +771,12 @@ extension TerminalView {
             let isSelected = isColumnSelected(selectionColumns, column: col, width: width)
 
             // Flush batch when attributes change
-            if attr != lastAttr || hasUrl != lastHasUrl || isSelected != lastIsSelected {
+            if attr != lastAttr || hasUrl != lastHasUrl || isSelected != lastIsSelected || isBackgroundGlyph != lastIsBackgroundGlyph {
                 flushPending()
                 lastAttr = attr
                 lastHasUrl = hasUrl
                 lastIsSelected = isSelected
+                lastIsBackgroundGlyph = isBackgroundGlyph
             }
 
             let currentAttributes: [NSAttributedString.Key: Any]
